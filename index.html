@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Bubble Pop Zoo 🫧</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; user-select:none; }
+  html,body { height:100%; overflow:hidden; font-family:'Comic Sans MS','Trebuchet MS',sans-serif; }
+  body {
+    background:linear-gradient(180deg,#aee9ff 0%,#cdf3ff 40%,#e8fbff 100%);
+    touch-action:manipulation;
+  }
+  #title {
+    position:fixed; top:14px; left:0; right:0; text-align:center;
+    font-size:clamp(22px,6vw,38px); color:#fff; font-weight:bold;
+    text-shadow:0 3px 0 #5bc0eb,0 6px 10px rgba(0,0,0,.15); z-index:5; pointer-events:none;
+  }
+  .bubble {
+    position:absolute; border-radius:50%;
+    background:radial-gradient(circle at 30% 30%,rgba(255,255,255,.9),rgba(255,255,255,.25) 45%,rgba(120,200,255,.35) 100%);
+    border:2px solid rgba(255,255,255,.6);
+    display:flex; align-items:center; justify-content:center;
+    font-size:clamp(34px,9vw,56px);
+    box-shadow:0 6px 18px rgba(0,80,160,.18); cursor:pointer;
+    will-change:transform;
+  }
+  .pop { animation:pop .3s ease-out forwards; }
+  @keyframes pop { 0%{transform:scale(1)} 50%{transform:scale(1.4)} 100%{transform:scale(0);opacity:0} }
+  .reveal {
+    position:absolute; font-size:clamp(50px,14vw,90px); z-index:8; pointer-events:none;
+    animation:reveal 1.6s ease-out forwards;
+  }
+  @keyframes reveal {
+    0%{transform:scale(.2) translateY(0);opacity:0}
+    25%{transform:scale(1.3) translateY(-10px);opacity:1}
+    50%{transform:scale(1) translateY(-10px) rotate(-8deg)}
+    65%{transform:scale(1) translateY(-10px) rotate(8deg)}
+    100%{transform:scale(1) translateY(-60px);opacity:0}
+  }
+  .confetti { position:absolute; width:10px; height:10px; z-index:7; pointer-events:none; border-radius:2px; }
+  #name {
+    position:fixed; bottom:30px; left:0; right:0; text-align:center;
+    font-size:clamp(26px,7vw,44px); color:#ff7b54; font-weight:bold;
+    text-shadow:0 2px 0 #fff; z-index:6; pointer-events:none; opacity:0; transition:opacity .2s;
+  }
+</style>
+</head>
+<body>
+  <div id="title">Bubble Pop Zoo 🫧</div>
+  <div id="name"></div>
+
+<script>
+const animals = [
+  {e:'🐮',n:'Cow!',  file:'sounds/moo.mp3',   s:[196]},
+  {e:'🐶',n:'Doggy!',file:'sounds/woof.mp3',  s:[330]},
+  {e:'🐱',n:'Kitty!',file:'sounds/meow.mp3',  s:[523]},
+  {e:'🦆',n:'Duck!', file:'sounds/quack.mp3', s:[440]},
+  {e:'🐸',n:'Froggy!',file:'sounds/frog.mp3', s:[294]},
+];
+const colors=['#ff7b54','#ffb142','#33d9b2','#34ace0','#ff5252','#a55eea','#fd79a8'];
+
+// Preload real animal sound clips. If a file is missing, we silently fall
+// back to the synthesized chirp + spoken name, so the app never breaks.
+const audioCache={};
+animals.forEach(a=>{
+  try{
+    const au=new Audio(a.file);
+    au.preload='auto';
+    au.addEventListener('error',()=>{ audioCache[a.file]=null; });
+    audioCache[a.file]=au;
+  }catch(e){ audioCache[a.file]=null; }
+});
+function playAnimal(a){
+  const au=audioCache[a.file];
+  if(au && au.readyState>=2){           // file loaded and playable
+    try{ au.currentTime=0; au.play(); return true; }catch(e){}
+  } else if(au!==null){                 // not loaded yet — try anyway
+    try{ const c=au.cloneNode(); c.play(); return true; }catch(e){}
+  }
+  return false;                         // caller will use fallback
+}
+
+// --- Sound via Web Audio (no files needed) ---
+let actx;
+function ctx(){ actx = actx || new (window.AudioContext||window.webkitAudioContext)(); return actx; }
+function beep(freq){
+  try{
+    const a=ctx();
+    const o=a.createOscillator(), g=a.createGain();
+    o.connect(g); g.connect(a.destination);
+    o.type='sine'; o.frequency.value=freq;
+    g.gain.setValueAtTime(.0001,a.currentTime);
+    g.gain.exponentialRampToValueAtTime(.3,a.currentTime+.02);
+    g.gain.exponentialRampToValueAtTime(.0001,a.currentTime+.35);
+    o.start(); o.stop(a.currentTime+.36);
+  }catch(e){}
+}
+// A guaranteed playful "animal call": a little pitch-bent two-note chirp.
+// Always works (pure Web Audio), so even with no TTS voice the child hears
+// a distinct sound per animal. base = animal's signature frequency.
+function animalCall(base){
+  try{
+    const a=ctx(), t=a.currentTime;
+    const o=a.createOscillator(), g=a.createGain();
+    o.connect(g); g.connect(a.destination);
+    o.type='triangle';
+    o.frequency.setValueAtTime(base,t);
+    o.frequency.exponentialRampToValueAtTime(base*1.5,t+.12);
+    o.frequency.exponentialRampToValueAtTime(base*1.1,t+.28);
+    g.gain.setValueAtTime(.0001,t);
+    g.gain.exponentialRampToValueAtTime(.25,t+.03);
+    g.gain.exponentialRampToValueAtTime(.0001,t+.4);
+    o.start(t); o.stop(t+.42);
+  }catch(e){}
+}
+// Voices load async — keep a live reference
+let voices=[], speechReady=false;
+function loadVoices(){ try{ voices=speechSynthesis.getVoices()||[]; }catch(e){} }
+if('speechSynthesis' in window){
+  loadVoices();
+  speechSynthesis.onvoiceschanged=loadVoices;
+}
+function pickVoice(){
+  if(!voices.length) loadVoices();
+  return voices.find(v=>/en[-_]/i.test(v.lang)) || voices[0] || null;
+}
+// Friendly voice naming the animal
+function say(text){
+  if(!('speechSynthesis' in window)) return;
+  try{
+    speechSynthesis.cancel();
+    const u=new SpeechSynthesisUtterance(text);
+    const v=pickVoice(); if(v) u.voice=v;
+    u.pitch=1.5; u.rate=.85; u.volume=1; u.lang='en-US';
+    speechSynthesis.speak(u);
+  }catch(e){}
+}
+// Warm up speech on the first user gesture (required on iOS/Safari/Chrome)
+function warmUpSpeech(){
+  if(speechReady || !('speechSynthesis' in window)) return;
+  try{
+    const u=new SpeechSynthesisUtterance(' ');
+    u.volume=0; speechSynthesis.speak(u);
+    loadVoices(); speechReady=true;
+  }catch(e){}
+}
+
+const nameEl=document.getElementById('name');
+
+function spawnBubble(){
+  const b=document.createElement('div');
+  b.className='bubble';
+  const size=70+Math.random()*60;
+  b.style.width=size+'px'; b.style.height=size+'px';
+  const x=Math.random()*(window.innerWidth-size);
+  b.style.left=x+'px';
+  b.style.top=window.innerHeight+'px';
+  const a=animals[Math.floor(Math.random()*animals.length)];
+  b.dataset.animal=JSON.stringify(a);
+  b.textContent='';
+  document.body.appendChild(b);
+
+  // float upward
+  const dur=6000+Math.random()*4000;
+  const drift=(Math.random()-.5)*60;
+  const start=performance.now();
+  function rise(t){
+    const p=(t-start)/dur;
+    if(p>=1||!b.isConnected){ if(b.isConnected)b.remove(); return; }
+    b.style.transform=`translate(${drift*p}px,${-(window.innerHeight+size+20)*p}px)`;
+    requestAnimationFrame(rise);
+  }
+  requestAnimationFrame(rise);
+
+  b.addEventListener('pointerdown',()=>popBubble(b,a));
+}
+
+function popBubble(b,a){
+  if(b.classList.contains('pop'))return;
+  const r=b.getBoundingClientRect();
+  const cx=r.left+r.width/2, cy=r.top+r.height/2;
+  beep(a.s[0]);                         // pop sound (always)
+  setTimeout(()=>{
+    const played=playAnimal(a);         // try the real animal sound
+    if(!played){                        // fallback if file missing
+      animalCall(a.s[0]);
+      setTimeout(()=>say(a.n.replace('!','')),140);
+    }
+  },120);
+  b.classList.add('pop');
+
+  // reveal animal
+  const rev=document.createElement('div');
+  rev.className='reveal'; rev.textContent=a.e;
+  rev.style.left=(cx-45)+'px'; rev.style.top=(cy-45)+'px';
+  document.body.appendChild(rev);
+  setTimeout(()=>rev.remove(),1600);
+
+  // confetti burst
+  for(let i=0;i<10;i++){
+    const c=document.createElement('div');
+    c.className='confetti'; c.style.background=colors[i%colors.length];
+    c.style.left=cx+'px'; c.style.top=cy+'px';
+    document.body.appendChild(c);
+    const ang=Math.random()*Math.PI*2, dist=40+Math.random()*70;
+    const dx=Math.cos(ang)*dist, dy=Math.sin(ang)*dist;
+    c.animate([
+      {transform:'translate(0,0) rotate(0)',opacity:1},
+      {transform:`translate(${dx}px,${dy+60}px) rotate(360deg)`,opacity:0}
+    ],{duration:900,easing:'ease-out'});
+    setTimeout(()=>c.remove(),900);
+  }
+
+  // name caption
+  nameEl.textContent=a.n; nameEl.style.opacity=1;
+  setTimeout(()=>nameEl.style.opacity=0,1200);
+
+  setTimeout(()=>{ if(b.isConnected)b.remove(); },300);
+}
+
+// keep a calm, steady stream of bubbles
+for(let i=0;i<4;i++) setTimeout(spawnBubble,i*500);
+setInterval(()=>{ if(document.querySelectorAll('.bubble').length<7) spawnBubble(); },1300);
+
+// unlock audio + speech on first touch (mobile/browser requirement)
+document.body.addEventListener('pointerdown',()=>{
+  try{ if(actx && actx.state==='suspended') actx.resume(); }catch(e){}
+  warmUpSpeech();
+},{once:true});
+</script>
+</body>
+</html>
